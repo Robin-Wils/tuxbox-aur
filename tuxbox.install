@@ -1,0 +1,23 @@
+post_install() {
+    cat <<'EOM'
+==> TuxBox post-install setup:
+    1. Add your user to the 'input' and 'uucp' groups (for uinput and USB serial):
+         sudo usermod -aG input,uucp "$USER"
+       Then log out and back in for group changes to take effect.
+    2. Reload udev rules and load the uinput kernel module (or reboot):
+         sudo udevadm control --reload-rules
+         sudo udevadm trigger
+         sudo modprobe uinput
+    3. Enable and start the TuxBox user service:
+         systemctl --user enable --now tuxbox
+    4. Launch the configuration GUI with 'tuxbox-gui' or from your application menu.
+EOM
+}
+
+post_upgrade() {
+    cat <<'EOM'
+==> TuxBox upgraded. If the user service is running, restart it with:
+      systemctl --user daemon-reload
+      systemctl --user restart tuxbox
+EOM
+}

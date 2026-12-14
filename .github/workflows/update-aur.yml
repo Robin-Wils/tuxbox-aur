@@ -1,0 +1,134 @@
+name: Update AUR Package
+
+on:
+  schedule:
+    # Check daily at 06:00 UTC
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      force_push:
+        description: 'Rebuild and push to AUR even if pkgver has not changed'
+        required: false
+        default: 'false'
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check latest upstream release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          CURRENT_VER=$(grep -E '^pkgver=' PKGBUILD | cut -d= -f2)
+          LATEST_TAG=$(curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/AndyCappDev/tuxbox/releases/latest" \
+            | jq -r '.tag_name')
+
+          if [ -z "$LATEST_TAG" ] || [ "$LATEST_TAG" = "null" ]; then
+            echo "Could not determine latest release tag" >&2
+            exit 1
+          fi
+
+          LATEST_VER="${LATEST_TAG#v}"
+          echo "Current PKGBUILD version: ${CURRENT_VER}"
+          echo "Latest upstream version:  ${LATEST_VER}"
+
+          echo "current=${CURRENT_VER}" >> "$GITHUB_OUTPUT"
+          echo "latest=${LATEST_VER}" >> "$GITHUB_OUTPUT"
+
+          if [ "$CURRENT_VER" != "$LATEST_VER" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update PKGBUILD version
+        if: steps.check.outputs.changed == 'true'
+        run: |
+          sed -i "s/^pkgver=.*/pkgver=${{ steps.check.outputs.latest }}/" PKGBUILD
+          sed -i "s/^pkgrel=.*/pkgrel=1/" PKGBUILD
+
+      - name: Update checksums, regenerate .SRCINFO, and test build in Arch Linux
+        if: steps.check.outputs.changed == 'true' || inputs.force_push == true
+        run: |
+          docker run --rm \
+            -v "${PWD}:/work" \
+            archlinux:base-devel \
+            bash -euo pipefail -c '
+              pacman -Syu --noconfirm --needed \
+                pacman-contrib git gettext \
+                python-build python-installer python-setuptools python-wheel python-pytest \
+                python-bleak python-evdev python-pyserial pyside6 python-qasync hicolor-icon-theme
+
+              useradd -m builder
+              cp -a /work /home/builder/pkg
+              chown -R builder:builder /home/builder/pkg
+
+              su - builder -c "
+                set -euo pipefail
+                cd /home/builder/pkg
+                updpkgsums
+                makepkg --printsrcinfo > .SRCINFO
+                makepkg --noconfirm
+              "
+
+              cp /home/builder/pkg/PKGBUILD /work/PKGBUILD
+              cp /home/builder/pkg/.SRCINFO /work/.SRCINFO
+            '
+
+      - name: Commit updated PKGBUILD and .SRCINFO to GitHub
+        if: steps.check.outputs.changed == 'true'
+        env:
+          GIT_USER_NAME: ${{ vars.AUR_USERNAME || github.actor }}
+          GIT_USER_EMAIL: ${{ vars.AUR_EMAIL || '5617025+Robin-Wils@users.noreply.github.com' }}
+        run: |
+          git config user.name "$GIT_USER_NAME"
+          git config user.email "$GIT_USER_EMAIL"
+          git add PKGBUILD .SRCINFO
+          if ! git diff --cached --quiet; then
+            git commit -m "Update to v${{ steps.check.outputs.latest }}"
+            git push
+          fi
+
+      - name: Push packaging files to AUR
+        if: steps.check.outputs.changed == 'true' || inputs.force_push == true
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          GIT_USER_NAME: ${{ vars.AUR_USERNAME || github.actor }}
+          GIT_USER_EMAIL: ${{ vars.AUR_EMAIL || '5617025+Robin-Wils@users.noreply.github.com' }}
+        run: |
+          if [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
+            echo "AUR_SSH_PRIVATE_KEY secret is not set; skipping AUR push."
+            exit 0
+          fi
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o IdentitiesOnly=yes"
+          git clone ssh://aur@aur.archlinux.org/tuxbox.git /tmp/aur-repo
+
+          cp PKGBUILD .SRCINFO 99-tuxbox.rules tuxbox-uinput.conf tuxbox.service tuxbox.install /tmp/aur-repo/
+
+          cd /tmp/aur-repo
+          git config user.name "$GIT_USER_NAME"
+          git config user.email "$GIT_USER_EMAIL"
+          git add PKGBUILD .SRCINFO 99-tuxbox.rules tuxbox-uinput.conf tuxbox.service tuxbox.install
+          if ! git diff --cached --quiet; then
+            git commit -m "Update to v${{ steps.check.outputs.latest }}"
+            git push origin master
+          else
+            echo "AUR repository is already up to date."
+          fi

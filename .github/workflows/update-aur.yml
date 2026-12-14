@@ -103,15 +103,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="pacman-repo"
+          VER="${{ steps.check.outputs.latest }}"
+          TITLE="Pacman Repository (v${VER})"
+          NOTES="Prebuilt Arch Linux pacman repository for tuxbox v${VER}. See README.md for usage."
           if gh release view "$TAG" >/dev/null 2>&1; then
             for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name | select(contains(".pkg.tar."))'); do
               gh release delete-asset "$TAG" "$asset" --yes
             done
             gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
           else
             gh release create "$TAG" dist/* \
-              --title "Pacman Repository" \
-              --notes "Prebuilt Arch Linux pacman repository for tuxbox. See README.md for usage."
+              --title "$TITLE" \
+              --notes "$NOTES"
           fi
 
       - name: Commit updated PKGBUILD and .SRCINFO to GitHub

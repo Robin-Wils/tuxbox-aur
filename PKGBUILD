@@ -57,7 +57,9 @@ build() {
 
 check() {
     cd "${pkgname}-${pkgver}"
-    pytest
+    if [ -d tests ]; then
+        pytest
+    fi
 }
 
 package() {

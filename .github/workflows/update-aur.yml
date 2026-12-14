@@ -9,7 +9,7 @@ on:
       force_push:
         description: 'Rebuild and push to AUR even if pkgver has not changed'
         required: false
-        default: 'false'
+        default: false
         type: boolean
 
 permissions:
@@ -20,7 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
 
       - name: Check latest upstream release
         id: check

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       force_push:
-        description: 'Rebuild and push to AUR even if pkgver has not changed'
+        description: 'Rebuild and publish (GitHub Releases + AUR) even if pkgver has not changed'
         required: false
         default: false
         type: boolean
@@ -87,7 +87,32 @@ jobs:
 
               cp /home/builder/pkg/PKGBUILD /work/PKGBUILD
               cp /home/builder/pkg/.SRCINFO /work/.SRCINFO
+
+              mkdir -p /work/dist
+              rm -f /work/dist/*
+              cp /home/builder/pkg/*.pkg.tar.* /work/dist/
+              repo-add /work/dist/tuxbox.db.tar.gz /work/dist/*.pkg.tar.*
+              rm -f /work/dist/tuxbox.db /work/dist/tuxbox.files
+              cp /work/dist/tuxbox.db.tar.gz /work/dist/tuxbox.db
+              cp /work/dist/tuxbox.files.tar.gz /work/dist/tuxbox.files
             '
+
+      - name: Publish Pacman repository to GitHub Releases
+        if: steps.check.outputs.changed == 'true' || inputs.force_push == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="pacman-repo"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name | select(contains(".pkg.tar."))'); do
+              gh release delete-asset "$TAG" "$asset" --yes
+            done
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --title "Pacman Repository" \
+              --notes "Prebuilt Arch Linux pacman repository for tuxbox. See README.md for usage."
+          fi
 
       - name: Commit updated PKGBUILD and .SRCINFO to GitHub
         if: steps.check.outputs.changed == 'true'
